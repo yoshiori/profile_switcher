@@ -122,7 +122,16 @@ url_patterns = ["youtube.com", "personal.blog.com"]
 name = "Shopping"
 profile_directory = "Profile 3"
 url_patterns = ["amazon.com", "ebay.com"]
+
+[[profiles]]
+name = "Firefox"
+browser = "firefox"                 # Optional: "chromium" (default) or "firefox"
+profile_directory = "default-release" # For Firefox: the profile name from about:profiles
+url_patterns = ["mozilla.org"]
+# chrome_path = "/usr/bin/firefox"  # Optional: defaults to "firefox" on PATH
 ```
+
+Firefox profiles are launched as `firefox -P <profile_directory> <URL>`. The global `chrome_path` is ignored for them, since it points at a Chromium browser.
 
 ### Finding Your Chrome Profile Directories
 
