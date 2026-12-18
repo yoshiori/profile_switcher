@@ -5,6 +5,13 @@
 
 * add required url_patterns field to default profile in config template ([239181e](https://github.com/yoshiori/profile_switcher/commit/239181e1f5bb06af6774094dea8b200865549d2a))
 
+## [2.1.0](https://github.com/yoshiori/profile_switcher/compare/v2.0.2...v2.1.0) (2026-12-18)
+
+
+### Features
+
+* Support opening profiles in Firefox ([#15](https://github.com/yoshiori/profile_switcher/issues/15)) ([604c72f](https://github.com/yoshiori/profile_switcher/commit/604c72f77b3756eaf2a3eda1813d405e06cfb508))
+
 ## [2.0.2](https://github.com/yoshiori/profile_switcher/compare/v2.0.1...v2.0.2) (2026-10-21)
 
 
