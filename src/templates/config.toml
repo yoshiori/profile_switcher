@@ -72,4 +72,16 @@ url_patterns = ["github.com", "work.example.com", "jira.mycompany.net"]
 # chrome_path = "/usr/bin/vivaldi"  # Linux example
 # chrome_path = "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"  # macOS example
 #
+# Firefox profile example
+# browser = "firefox" launches Firefox with -P <profile_directory> instead of
+# --profile-directory. profile_directory is the Firefox profile name (see
+# about:profiles). The global chrome_path is not used; chrome_path defaults
+# to "firefox" on PATH.
+# [[profiles]]
+# name = "Firefox"
+# browser = "firefox"
+# profile_directory = "default-release"
+# url_patterns = ["mozilla.org"]
+# chrome_path = "/usr/bin/firefox"
+#
 # Add more profile mappings as needed.

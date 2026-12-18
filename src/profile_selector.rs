@@ -8,12 +8,29 @@ use serde::Deserialize;
 use std::path::Path;
 use url::Url;
 
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Browser {
+    #[default]
+    #[serde(alias = "chrome")]
+    Chromium,
+    Firefox,
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct ProfileMapping {
     pub name: String,
     pub profile_directory: String,
     pub url_patterns: Vec<String>,
     pub chrome_path: Option<String>,
+    #[serde(default)]
+    pub browser: Browser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchCommand {
+    pub program: String,
+    pub args: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -79,26 +96,54 @@ pub fn find_matching_profile(config: &Config, url_str: &str) -> Result<Option<Pr
 }
 
 
-pub fn resolve_profile_and_executable(config: &Config, url: &str) -> Result<(String, String)> {
+const FALLBACK_PROFILE_DIRECTORY: &str = "Default";
+const FIREFOX_DEFAULT_EXECUTABLE: &str = "firefox";
+
+/// Returns the matched profile, else the default profile, else None.
+fn select_profile(config: &Config, url: &str) -> Result<Option<ProfileMapping>> {
     if let Some(profile) = find_matching_profile(config, url)? {
-        // Matched by URL pattern
-        let executable = determine_chrome_executable_with_profile(config, Some(&profile));
-        Ok((profile.profile_directory, executable))
-    } else if let Some(default_name) = &config.default_profile {
-        // No match, try default profile
-        let default_profile = find_profile_by_name(&config.profiles, default_name)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Default profile '{}' not found, but was specified in config. This should have been caught by validation.",
-                    default_name
-                )
-            })?;
-        let executable = determine_chrome_executable_with_profile(config, Some(default_profile));
-        Ok((default_profile.profile_directory.clone(), executable))
-    } else {
-        // No match and no default, fallback
-        let executable = determine_chrome_executable_with_profile(config, None);
-        Ok(("Default".to_string(), executable))
+        return Ok(Some(profile));
+    }
+    let Some(default_name) = &config.default_profile else {
+        return Ok(None);
+    };
+    let default_profile = find_profile_by_name(&config.profiles, default_name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Default profile '{}' not found, but was specified in config. This should have been caught by validation.",
+            default_name
+        )
+    })?;
+    Ok(Some(default_profile.clone()))
+}
+
+pub fn resolve_launch_command(config: &Config, url: &str) -> Result<LaunchCommand> {
+    let Some(profile) = select_profile(config, url)? else {
+        return Ok(LaunchCommand {
+            program: determine_chrome_executable_with_profile(config, None),
+            args: vec![
+                format!("--profile-directory={}", FALLBACK_PROFILE_DIRECTORY),
+                url.to_string(),
+            ],
+        });
+    };
+
+    match profile.browser {
+        Browser::Chromium => Ok(LaunchCommand {
+            program: determine_chrome_executable_with_profile(config, Some(&profile)),
+            args: vec![
+                format!("--profile-directory={}", profile.profile_directory),
+                url.to_string(),
+            ],
+        }),
+        // The global chrome_path points at a Chromium browser, so Firefox
+        // profiles only honor their own path.
+        Browser::Firefox => Ok(LaunchCommand {
+            program: profile
+                .chrome_path
+                .clone()
+                .unwrap_or_else(|| FIREFOX_DEFAULT_EXECUTABLE.to_string()),
+            args: vec!["-P".to_string(), profile.profile_directory.clone(), url.to_string()],
+        }),
     }
 }
 
@@ -157,18 +202,21 @@ mod tests {
                     profile_directory: "Profile 1".to_string(),
                     url_patterns: vec!["github.com".to_string(), "work.example.com".to_string()],
                     chrome_path: None,
+                    browser: Browser::Chromium,
                 },
                 ProfileMapping {
                     name: "Personal".to_string(),
                     profile_directory: "Profile 2".to_string(),
                     url_patterns: vec!["youtube.com".to_string(), "personal.blog".to_string()],
                     chrome_path: None,
+                    browser: Browser::Chromium,
                 },
                 ProfileMapping {
                     name: "Shopping".to_string(),
                     profile_directory: "Profile 3".to_string(),
                     url_patterns: vec!["amazon.com".to_string()],
                     chrome_path: None,
+                    browser: Browser::Chromium,
                 },
             ],
             chrome_path: None, // Test default path detection or provide one
@@ -242,6 +290,7 @@ mod tests {
             profile_directory: "DealProfile".to_string(),
             url_patterns: vec!["amazon.com/deals/today".to_string()],
             chrome_path: None,
+            browser: Browser::Chromium,
         });
 
         let profile = find_matching_profile(&test_config_specific_url, "https://www.amazon.com/deals/today?ref=nav").unwrap();
@@ -334,6 +383,7 @@ mod tests {
                     profile_directory: "Profile 1".to_string(),
                     url_patterns: vec!["work.com".to_string()],
                     chrome_path: None,
+                    browser: Browser::Chromium,
                 }
             ],
             chrome_path: None,
@@ -345,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_profile_and_executable_default() {
+    fn test_resolve_launch_command_default() {
         let config_content = r#"
             default_profile = "Personal"
             
@@ -365,18 +415,18 @@ mod tests {
         let config = parse_config(config_content).unwrap();
         
         // URL that matches Work profile
-        let (profile_dir, executable) = resolve_profile_and_executable(&config, "https://work.com").unwrap();
-        assert_eq!(profile_dir, "Profile 1");
-        assert_eq!(executable, "/usr/bin/google-chrome");
+        let command = resolve_launch_command(&config, "https://work.com").unwrap();
+        assert_eq!(command.args[0], "--profile-directory=Profile 1");
+        assert_eq!(command.program, "/usr/bin/google-chrome");
         
         // URL that doesn't match - should use default profile (Personal)
-        let (profile_dir, executable) = resolve_profile_and_executable(&config, "https://google.com").unwrap();
-        assert_eq!(profile_dir, "Default");
-        assert_eq!(executable, "/usr/bin/vivaldi");
+        let command = resolve_launch_command(&config, "https://google.com").unwrap();
+        assert_eq!(command.args[0], "--profile-directory=Default");
+        assert_eq!(command.program, "/usr/bin/vivaldi");
     }
 
     #[test]
-    fn test_resolve_profile_and_executable_no_default() {
+    fn test_resolve_launch_command_no_default() {
         let config_content = r#"
             [[profiles]]
             name = "Work"
@@ -388,10 +438,10 @@ mod tests {
         let config = parse_config(config_content).unwrap();
         
         // URL that doesn't match and no default_profile - should use fallback
-        let (profile_dir, executable) = resolve_profile_and_executable(&config, "https://google.com").unwrap();
-        assert_eq!(profile_dir, "Default");
+        let command = resolve_launch_command(&config, "https://google.com").unwrap();
+        assert_eq!(command.args[0], "--profile-directory=Default");
         // executable will be auto-detected Chrome path (varies by system)
-        assert!(!executable.is_empty());
+        assert!(!command.program.is_empty());
     }
 
     #[test]
@@ -404,6 +454,7 @@ mod tests {
                     profile_directory: "Default".to_string(),
                     url_patterns: vec!["personal.com".to_string()], // Should warn
                     chrome_path: Some("/usr/bin/vivaldi".to_string()),
+                    browser: Browser::Chromium,
                 }
             ],
             chrome_path: None,
@@ -412,5 +463,86 @@ mod tests {
         // Should succeed but produce warning
         let result = validate_config(&config);
         assert!(result.is_ok());
+    }
+
+    fn launch_test_config() -> Config {
+        parse_config(r#"
+            default_profile = "Personal"
+            chrome_path = "/usr/bin/global-chrome"
+
+            [[profiles]]
+            name = "Work"
+            profile_directory = "Profile 1"
+            url_patterns = ["github.com/acme"]
+
+            [[profiles]]
+            name = "Firefox"
+            browser = "firefox"
+            profile_directory = "default-release"
+            chrome_path = "/usr/bin/firefox"
+            url_patterns = ["github.com"]
+
+            [[profiles]]
+            name = "FirefoxNoPath"
+            browser = "firefox"
+            profile_directory = "default"
+            url_patterns = ["gitlab.com"]
+
+            [[profiles]]
+            name = "Personal"
+            profile_directory = "Default"
+            url_patterns = []
+        "#).unwrap()
+    }
+
+    #[test]
+    fn test_browser_defaults_to_chromium() {
+        let config = launch_test_config();
+        assert_eq!(config.profiles[0].browser, Browser::Chromium);
+        assert_eq!(config.profiles[1].browser, Browser::Firefox);
+    }
+
+    #[test]
+    fn test_launch_command_chromium_uses_profile_directory_flag() {
+        let config = launch_test_config();
+        let command = resolve_launch_command(&config, "https://github.com/acme/repo").unwrap();
+        assert_eq!(command.program, "/usr/bin/global-chrome");
+        assert_eq!(command.args, vec!["--profile-directory=Profile 1", "https://github.com/acme/repo"]);
+    }
+
+    #[test]
+    fn test_launch_command_firefox_uses_profile_name_flag() {
+        let config = launch_test_config();
+        let command = resolve_launch_command(&config, "https://github.com/someone/repo").unwrap();
+        assert_eq!(command.program, "/usr/bin/firefox");
+        assert_eq!(command.args, vec!["-P", "default-release", "https://github.com/someone/repo"]);
+    }
+
+    #[test]
+    fn test_launch_command_firefox_ignores_global_chrome_path() {
+        let config = launch_test_config();
+        let command = resolve_launch_command(&config, "https://gitlab.com/").unwrap();
+        assert_eq!(command.program, "firefox");
+        assert_eq!(command.args, vec!["-P", "default", "https://gitlab.com/"]);
+    }
+
+    #[test]
+    fn test_launch_command_falls_back_to_default_profile() {
+        let config = launch_test_config();
+        let command = resolve_launch_command(&config, "https://example.com/").unwrap();
+        assert_eq!(command.program, "/usr/bin/global-chrome");
+        assert_eq!(command.args, vec!["--profile-directory=Default", "https://example.com/"]);
+    }
+
+    #[test]
+    fn test_parse_config_rejects_unknown_browser() {
+        let result = parse_config(r#"
+            [[profiles]]
+            name = "Safari"
+            browser = "safari"
+            profile_directory = "x"
+            url_patterns = []
+        "#);
+        assert!(result.is_err());
     }
 }
